@@ -2,16 +2,22 @@
   "config": {
     "step": {
       "user": {
-        "title": "PythonScriptServer",
-        "description": "Monitors the PythonScriptServer process (AppDaemon) via its health reports.",
+        "title": "AppDaemon Devices",
+        "description": "Monitors the AppDaemon server (health, apps, switches) and the Shelly devices in Home Assistant via their entity availability (reported by the AppDaemon apps).",
         "data": {
-          "stale_timeout": "Minutes without report before the entity is set to offline"
+          "stale_timeout": "Minutes without report before the status entities are set to offline"
         }
       }
     }
   },
   "entity": {
     "sensor": {
+      "devices": {
+        "name": "Devices"
+      },
+      "status": {
+        "name": "Status"
+      },
       "health": {
         "name": "Health"
       },
@@ -26,7 +32,7 @@
   "services": {
     "set_health": {
       "name": "Set health",
-      "description": "Set the health state of the PythonScriptServer process (called by the AppDaemon app).",
+      "description": "Set the health state of the AppDaemon process (called by the AppDaemon app).",
       "fields": {
         "state": {
           "name": "State",
@@ -45,6 +51,20 @@
         "running_apps": {
           "name": "Running apps",
           "description": "Apps with an active initialize() instance"
+        }
+      }
+    },
+    "set_state": {
+      "name": "Set state",
+      "description": "Report the per-device availability and the overall status (called by the AppDaemon app).",
+      "fields": {
+        "devices": {
+          "name": "Devices",
+          "description": "List of devices with name, state (ok/down) and optional since timestamp"
+        },
+        "overall": {
+          "name": "Overall",
+          "description": "Overall status: ok or error"
         }
       }
     },

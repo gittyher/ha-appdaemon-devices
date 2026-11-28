@@ -2,16 +2,22 @@
   "config": {
     "step": {
       "user": {
-        "title": "PythonScriptServer",
-        "description": "Überwacht den PythonScriptServer-Prozess (AppDaemon) über dessen Health-Reports.",
+        "title": "AppDaemon Devices",
+        "description": "Überwacht den AppDaemon-Server (Health, Apps, Schalter) und die Shelly-Geräte in Home Assistant über deren Entity-Verfügbarkeit (wird von den AppDaemon-Apps gemeldet).",
         "data": {
-          "stale_timeout": "Minuten ohne Report, bevor die Entity auf offline gesetzt wird"
+          "stale_timeout": "Minuten ohne Report, bevor die Status-Entities auf offline gesetzt werden"
         }
       }
     }
   },
   "entity": {
     "sensor": {
+      "devices": {
+        "name": "Geräte"
+      },
+      "status": {
+        "name": "Status"
+      },
       "health": {
         "name": "Zustand"
       },
@@ -26,7 +32,7 @@
   "services": {
     "set_health": {
       "name": "Zustand setzen",
-      "description": "Setzt den Health-Zustand des PythonScriptServer-Prozesses (wird von der AppDaemon-App aufgerufen).",
+      "description": "Setzt den Health-Zustand des AppDaemon-Prozesses (wird von der AppDaemon-App aufgerufen).",
       "fields": {
         "state": {
           "name": "Zustand",
@@ -45,6 +51,20 @@
         "running_apps": {
           "name": "Laufende Apps",
           "description": "Apps mit aktiver initialize()-Instanz"
+        }
+      }
+    },
+    "set_state": {
+      "name": "Zustand melden",
+      "description": "Meldet die Erreichbarkeit je Gerät und den Gesamtstatus (wird von der AppDaemon-App aufgerufen).",
+      "fields": {
+        "devices": {
+          "name": "Geräte",
+          "description": "Liste der Geräte mit Name, Zustand (ok/down) und optionalem since-Zeitstempel"
+        },
+        "overall": {
+          "name": "Gesamtstatus",
+          "description": "Gesamtstatus: ok oder error"
         }
       }
     },

@@ -1,16 +1,24 @@
-"""HealthChecker – Device "HealthChecker" zur Überwachung der Shelly-Geräte.
+"""AppDaemon Devices – Device "AppDaemon Devices" mit Health-, Status-,
+Skript-Versions-, App-Übersichts- und Sammel-Schalter-Entities.
 
-Die Integration liest die Shelly-Geräte aus dem Device-/Entity-Registry
-(Auto-Discovery) und stellt sie als Liste bereit (sensor.health_checker_devices,
-Attribut `devices`). Eine App auf dem AppDaemon-Server (health_checker) pollt
-die Erreichbarkeit (alle Entities eines Geräts "unavailable" = Gerät offline)
-und meldet den Zustand je Gerät per Service `health_checker.set_state` zurück –
-angezeigt im Status-Sensor (sensor.health_checker_status) mit Stale-Check
-(ohne frischen Report "offline").
+Vereint die früheren Integrationen health_checker (Shelly-Geräte-Überwachung)
+und python_script_server (Health-/Apps-Reporting + Sammel-Schalter) unter einem
+Device. Die Entities werden von den Apps auf dem AppDaemon-Server per Service
+gesetzt:
+- appdaemon_devices.set_health: Health des AppDaemon-Prozesses (mit
+  Stale-Check, ohne frischen Report "offline") + zentrale Skript-Version.
+- appdaemon_devices.set_apps: die installierten und laufenden Apps (Listen),
+  angezeigt im Apps-Sensor.
+- appdaemon_devices.set_state: Erreichbarkeit der Shelly-Geräte (Auto-
+  Discovery) je Gerät + Gesamtstatus (Stale-Check wie bei set_health).
+- appdaemon_devices.set_switches / set_switch_state: Sammel-Schalter
+  (Feature-Toggles aus apps.yaml, Status-Mirror) als Switch-Entities unter
+  demselben Gerät.
 """
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -26,18 +34,26 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_STALE_TIMEOUT,
     DEFAULT_STALE_TIMEOUT,
-    DEVICE_STATE_DOWN,
-    DEVICE_STATE_OK,
     DOMAIN,
     EVENT_DEVICES,
     EVENT_REPORT,
+    EVENT_SWITCH_STATE,
+    EVENT_SWITCHES,
     MANUFACTURER_FILTER,
     PLATFORMS,
+    SERVICE_SET_APPS,
+    SERVICE_SET_HEALTH,
     SERVICE_SET_STATE,
+    SERVICE_SET_SWITCH_STATE,
+    SERVICE_SET_SWITCHES,
     STALE_CHECK_INTERVAL,
+    VALID_REGISTRATION_STATES,
     VALID_STATES,
+    VALID_UPDATE_STATES,
 )
 from .health_state import HealthState
+
+_LOGGER = logging.getLogger(__name__)
 
 # Registry-Update-Events (Geräte-/Entity-Registry) – Typen der Event-Payloads
 RegistryEvent = Event[dr.EventDeviceRegistryUpdatedData] | Event[
@@ -54,6 +70,16 @@ def _validate_timestamp(value: Any) -> str:
     except ValueError as err:
         raise vol.Invalid(f"Ungültiger ISO-8601-Zeitstempel: {value!r}") from err
     return value
+
+
+def _validate_switch_key(value: Any) -> str:
+    """Validiert den Schalter-Key (wird als Entity-ID-Suffix verwendet)."""
+    key = cv.string(value)
+    if not key or not all(c.isalnum() or c == "_" for c in key):
+        raise vol.Invalid(
+            "key muss aus [a-z0-9_]+ bestehen (nur Buchstaben, Ziffern, Unterstrich)"
+        )
+    return key
 
 
 def _discover_shelly_devices(hass: HomeAssistant) -> list[dict[str, Any]]:
@@ -89,20 +115,75 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Registriert den set_state-Service, entdeckt Shelly-Geräte, Stale-Check."""
-    state = HealthState(
-        timedelta(minutes=entry.data.get(CONF_STALE_TIMEOUT, DEFAULT_STALE_TIMEOUT))
+    """Registriert die Services, entdeckt Shelly-Geräte, Stale-Check."""
+    stale = timedelta(
+        minutes=entry.data.get(CONF_STALE_TIMEOUT, DEFAULT_STALE_TIMEOUT)
     )
+    # Zwei getrennte States: `state` = Prozess-Health (set_health),
+    # `state_devices` = Geräte-Erreichbarkeit (set_state) – sonst überschreibt
+    # der eine Report den jeweils anderen (Status- vs. Health-Entity).
+    state = HealthState(stale)
+    state_devices = HealthState(stale)
     store: dict[str, Any] = {
         "state": state,
+        "state_devices": state_devices,
+        "version": None,
+        "installed_apps": None,
+        "running_apps": None,
         "devices": [],
         "devices_state": {},
         "down_since": {},
+        "switches": {},  # key -> Anzeigename
+        "switch_states": {},  # key -> "on"|"off"|"unknown"
         "unsub_stale": None,
         "unsub_registry": [],
     }
     store["devices"] = _discover_shelly_devices(hass)
     hass.data[DOMAIN] = store
+
+    async def _handle_set_health(call: ServiceCall) -> None:
+        sent_at: datetime | None = None
+        if (raw := call.data.get("timestamp")) is not None:
+            # Vom Schema bereits validiert (ISO-8601)
+            sent_at = datetime.fromisoformat(raw)
+        if (version := call.data.get("version")) is not None:
+            store["version"] = version
+        state.set(call.data["state"], sent_at)
+        hass.bus.async_fire(EVENT_REPORT)
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_HEALTH,
+        _handle_set_health,
+        schema=vol.Schema(
+            {
+                vol.Required("state"): vol.In(list(VALID_STATES)),
+                vol.Optional("timestamp"): _validate_timestamp,
+                vol.Optional("version"): cv.string,
+            }
+        ),
+    )
+
+    async def _handle_set_apps(call: ServiceCall) -> None:
+        # Partial-Update: nur mitgegebene Felder überschreiben, damit ein
+        # Report ohne Felder den zuletzt gemeldeten Stand nicht löscht.
+        if (apps := call.data.get("installed_apps")) is not None:
+            store["installed_apps"] = apps
+        if (apps := call.data.get("running_apps")) is not None:
+            store["running_apps"] = apps
+        hass.bus.async_fire(EVENT_REPORT)
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_APPS,
+        _handle_set_apps,
+        schema=vol.Schema(
+            {
+                vol.Optional("installed_apps"): [cv.string],
+                vol.Optional("running_apps"): [cv.string],
+            }
+        ),
+    )
 
     async def _handle_set_state(call: ServiceCall) -> None:
         sent_at: datetime | None = None
@@ -110,10 +191,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Vom Schema bereits validiert (ISO-8601)
             sent_at = datetime.fromisoformat(raw)
         if (overall := call.data.get("overall")) is not None:
-            state.set(overall, sent_at)
+            state_devices.set(overall, sent_at)
         elif sent_at is not None:
             # Partial ohne overall: Zustand behalten, Stale-Zeit auffrischen
-            state.touch(sent_at)
+            state_devices.touch(sent_at)
         if (devices := call.data.get("devices")) is not None:
             # Voll-Report der App: Geräte-Zustände komplett neu aufbauen,
             # damit nicht mehr gemeldete Geräte nicht hängen bleiben.
@@ -123,7 +204,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 name = device["name"]
                 device_state = device["state"]
                 devices_state[name] = device_state
-                if device_state == DEVICE_STATE_DOWN:
+                if device_state == "down":
                     down_since[name] = device.get("since") or store["down_since"].get(
                         name
                     )
@@ -141,15 +222,68 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     vol.Schema(
                         {
                             vol.Required("name"): cv.string,
-                            vol.Required("state"): vol.In(
-                                [DEVICE_STATE_OK, DEVICE_STATE_DOWN]
-                            ),
+                            vol.Required("state"): vol.In(["ok", "down"]),
                             vol.Optional("since"): _validate_timestamp,
                         }
                     )
                 ],
                 vol.Optional("overall"): vol.In(list(VALID_STATES)),
                 vol.Optional("timestamp"): _validate_timestamp,
+            }
+        ),
+    )
+
+    async def _handle_set_switches(call: ServiceCall) -> None:
+        # Full-List-Replacement: die Liste ist die Source of Truth. Nicht mehr
+        # gemeldete Schalter werden aus dem Store entfernt (die Switch-Platform
+        # räumt die Entities auf); neue/geänderte werden übernommen.
+        new_registry: dict[str, str] = {}
+        new_states: dict[str, str] = {}
+        for sw in call.data["switches"]:
+            new_registry[sw["key"]] = sw["name"]
+            new_states[sw["key"]] = sw["state"]
+        store["switches"] = new_registry
+        store["switch_states"] = new_states
+        hass.bus.async_fire(EVENT_SWITCHES)
+        hass.bus.async_fire(EVENT_SWITCH_STATE)
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_SWITCHES,
+        _handle_set_switches,
+        schema=vol.Schema(
+            {
+                vol.Required("switches"): [
+                    vol.Schema(
+                        {
+                            vol.Required("key"): _validate_switch_key,
+                            vol.Required("name"): cv.string,
+                            vol.Required("state"): vol.In(VALID_REGISTRATION_STATES),
+                        }
+                    )
+                ]
+            }
+        ),
+    )
+
+    async def _handle_set_switch_state(call: ServiceCall) -> None:
+        key = call.data["key"]
+        if key not in store["switches"]:
+            _LOGGER.warning(
+                "set_switch_state für unbekannten Schalter %r ignoriert", key
+            )
+            return
+        store["switch_states"][key] = call.data["state"]
+        hass.bus.async_fire(EVENT_SWITCH_STATE)
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_SWITCH_STATE,
+        _handle_set_switch_state,
+        schema=vol.Schema(
+            {
+                vol.Required("key"): _validate_switch_key,
+                vol.Required("state"): vol.In(VALID_UPDATE_STATES),
             }
         ),
     )
@@ -170,14 +304,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ),
     ]
 
-    # Stale-Check: stellt die Status-Entity ohne frischen Report auf "offline" um
+    # Stale-Check: stellt die Status-/Health-Entity ohne frischen Report auf
+    # "offline" um. Beide States (Prozess-Health + Geräte-Erreichbarkeit)
+    # getrennt überwachen; ein Wechsel auf "offline" löst den Report aus.
     last_published: str | None = None
 
     # HA ruft die Action mit Local-Time auf; für die Terminierung
     # (point_in_time erwartet UTC) immer fresh UTC-Now verwenden
     async def _check_stale(now: datetime) -> None:
         nonlocal last_published
-        current = state.current()
+        current = f"{state.current()}|{state_devices.current()}"
         if current != last_published:
             last_published = current
             hass.bus.async_fire(EVENT_REPORT)
@@ -196,7 +332,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Entfernt Plattformen, Registry-Listener, Stale-Check und den Service."""
+    """Entfernt Plattformen, Registry-Listener, Stale-Check und die Services."""
     store = hass.data.get(DOMAIN)
     if store:
         if store.get("unsub_stale"):
@@ -206,5 +342,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         hass.data.pop(DOMAIN, None)
-        hass.services.async_remove(DOMAIN, SERVICE_SET_STATE)
+        for service in (
+            SERVICE_SET_HEALTH,
+            SERVICE_SET_APPS,
+            SERVICE_SET_STATE,
+            SERVICE_SET_SWITCHES,
+            SERVICE_SET_SWITCH_STATE,
+        ):
+            hass.services.async_remove(DOMAIN, service)
     return unloaded

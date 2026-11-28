@@ -1,8 +1,8 @@
-"""Switch-Platform des PythonScriptServer-Devices (Sammel-Schalter).
+"""Switch-Platform des AppDaemon-Devices-Devices (Sammel-Schalter).
 
 Die Schalter-Entities entstehen dynamisch aus den Registrierungen der App
 (Service `set_switches`, Full-List-Replacement): je `key` eine SwitchEntity,
-alle unter dem PythonScriptServer-Gerät.
+alle unter dem AppDaemon-Devices-Gerät.
 
 Semantik (Status-Mirror + Befehlskanal):
 - Der Zustand spiegelt den von der App gemeldeten Ist-Zustand des Ziels
@@ -31,7 +31,7 @@ from .const import DOMAIN, EVENT_SWITCH_STATE, EVENT_SWITCHES, UNIQUE_ID
 
 DEVICE_INFO = DeviceInfo(
     identifiers={(DOMAIN, UNIQUE_ID)},
-    name="PythonScriptServer",
+    name="AppDaemon Devices",
 )
 
 
@@ -40,11 +40,11 @@ async def async_setup_entry(
 ) -> None:
     """Erzeugt die dynamische Schalter-Verwaltung für den Domain-Store."""
     store: dict[str, Any] = hass.data[DOMAIN]
-    manager = PythonScriptServerSwitchManager(hass, async_add_entities, store)
+    manager = AppdaemonDevicesSwitchManager(hass, async_add_entities, store)
     entry.async_on_unload(await manager.async_setup())
 
 
-class PythonScriptServerSwitchManager:
+class AppdaemonDevicesSwitchManager:
     """Hält die Schalter-Entities zur Registrierungsliste synchron.
 
     Auf EVENT_SWITCHES (set_switches) werden neue Schalter ergänzt, entfernte
@@ -61,7 +61,7 @@ class PythonScriptServerSwitchManager:
         self._hass = hass
         self._async_add_entities = async_add_entities
         self._store = store
-        self._entities: dict[str, PythonScriptServerSwitch] = {}
+        self._entities: dict[str, AppdaemonDevicesSwitch] = {}
 
     async def async_setup(self) -> Callable[[], None]:
         """Abonniert die Registrierungs-Updates und erzeugt die Start-Entities."""
@@ -77,7 +77,7 @@ class PythonScriptServerSwitchManager:
         desired = set(registry)
         existing = set(self._entities)
         for key in desired - existing:
-            entity = PythonScriptServerSwitch(self._store, key, registry[key])
+            entity = AppdaemonDevicesSwitch(self._store, key, registry[key])
             self._entities[key] = entity
             self._async_add_entities([entity])
         for key in existing - desired:
@@ -90,8 +90,8 @@ class PythonScriptServerSwitchManager:
             await entity.async_remove(force_remove=True)
 
 
-class PythonScriptServerSwitch(SwitchEntity):
-    """Ein Sammel-Schalter des PythonScriptServer-Devices.
+class AppdaemonDevicesSwitch(SwitchEntity):
+    """Ein Sammel-Schalter des AppDaemon-Devices-Devices.
 
     Status-Mirror + Befehlskanal: der Zustand spiegelt das gemeldete Ziel,
     ein User-Toggle ist der Befehl an die App.
@@ -105,7 +105,7 @@ class PythonScriptServerSwitch(SwitchEntity):
         self._key = key
         self._attr_unique_id = f"{UNIQUE_ID}_{key}"
         self._attr_device_info = DEVICE_INFO
-        # Deterministische Entity-ID: switch.python_script_server_<key> – die App
+        # Deterministische Entity-ID: switch.appdaemon_devices_<key> – die App
         # referenziert genau diese ID für den Befehlskanal (listen_state).
         self.entity_id = f"switch.{UNIQUE_ID}_{key}"
         self._attr_name = name

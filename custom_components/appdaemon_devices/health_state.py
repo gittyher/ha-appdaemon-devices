@@ -1,4 +1,10 @@
-"""Zentraler Gesamtstatus (ohne HA-Abhängigkeit, damit unit-testbar)."""
+"""Zentraler Gesundheitsstatus (ohne HA-Abhängigkeit, damit unit-testbar).
+
+Dient den Health-/Status-Entities der AppDaemon-Devices-Integration:
+der Gesundheitszustand des AppDaemon-Servers (set_health/set_state) sowie die
+Geräte-Erreichbarkeit (set_state). `touch()` erlaubt Partials ohne `overall`,
+die nur die Stale-Zeit auffrischen, ohne den gemeldeten Zustand zu ändern.
+"""
 
 from __future__ import annotations
 
